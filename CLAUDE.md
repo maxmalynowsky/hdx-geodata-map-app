@@ -9,7 +9,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `npm run preview` — preview the built site.
 - `npm run check` — `astro check` (Svelte + TS type-checking). There is no separate test or lint script.
 
-Dev requires the COOP/COEP headers configured in `astro.config.mjs` and mirrored in `public/_headers` for production — DuckDB-WASM uses `SharedArrayBuffer` and OPFS handles, both of which need a cross-origin isolated context.
+Dev requires the COOP/COEP headers configured in `astro.config.mjs` and mirrored in `public/_headers` for production — DuckDB-WASM uses `SharedArrayBuffer` and OPFS handles, both of which need a cross-origin isolated context. COEP is `credentialless` (not `require-corp`) so cross-origin subresources don't need a `Cross-Origin-Resource-Policy` header to load; `credentialless` still grants `crossOriginIsolated`, so SharedArrayBuffer remains available. In dev the headers are applied via a Vite `configureServer` middleware in `astro.config.mjs` because `vite.server.headers` is not honored by Astro 6 SSR responses under the Cloudflare adapter.
+
+## UI verification
+
+For visual checks against the dev server use `playwright-cli` (Microsoft's coding-agent CLI, installed via Homebrew — `brew install playwright-cli`). It drives the system Google Chrome by default (Chrome installed via `brew install --cask google-chrome`).
+
+Typical flow:
+
+```bash
+npm run dev &                                         # wait for "Local " in output
+playwright-cli open http://localhost:PORT/
+playwright-cli resize 1440 900
+playwright-cli screenshot --filename=/tmp/check.png   # flag is --filename, NOT --path
+# interact: mousemove X Y, mousewheel 0 N, click <ref>, fill <ref> <text>, snapshot
+playwright-cli close
+```
+
+Sessions persist between commands until `close`. Snapshot/console artifacts are written to `./.playwright-cli/` in CWD (gitignored). To drive a different engine (e.g. for browser-specific bug repro) pass `--browser=firefox|webkit|msedge` to `open` — first-time use needs `playwright-cli install-browser <name>`.
 
 ## Architecture
 

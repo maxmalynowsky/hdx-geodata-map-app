@@ -224,6 +224,7 @@
   .layout {
     display: grid;
     grid-template-columns: 360px 1fr;
+    grid-template-rows: minmax(0, 1fr);
     height: 100dvh;
     overflow: hidden;
   }
@@ -233,6 +234,8 @@
     border-right: 1px solid #e5e7eb;
     background: #fff;
     min-width: 0;
+    min-height: 0;
+    overflow: hidden;
   }
   .brand {
     padding: 1rem 1rem 0.5rem;

@@ -26,3 +26,6 @@ pnpm-debug.log*
 
 # wrangler
 .wrangler/
+
+# playwright-cli session artifacts (snapshots, console logs)
+.playwright-cli/
