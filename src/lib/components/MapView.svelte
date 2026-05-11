@@ -22,6 +22,34 @@
   let map: MaplibreMap | undefined;
   let popup: MaplibrePopup | undefined;
   let blobUrl: string | undefined;
+  let spinning = false;
+  let animFrame: number | undefined;
+  let lastTime: number | undefined;
+  const SPIN_SPEED = 6;
+
+  function spinStep(timestamp: number) {
+    if (!spinning || !map) return;
+    if (lastTime !== undefined) {
+      const delta = (timestamp - lastTime) / 1000;
+      const center = map.getCenter();
+      center.lng -= SPIN_SPEED * delta;
+      map.setCenter(center);
+    }
+    lastTime = timestamp;
+    animFrame = requestAnimationFrame(spinStep);
+  }
+
+  function startSpin() {
+    spinning = true;
+    lastTime = undefined;
+    animFrame = requestAnimationFrame(spinStep);
+  }
+
+  function stopSpin() {
+    if (!spinning) return;
+    spinning = false;
+    if (animFrame !== undefined) cancelAnimationFrame(animFrame);
+  }
 
   const polyFilter: FilterSpecification = [
     "match",
@@ -63,6 +91,7 @@
     function apply() {
       if (!map || !b) return;
       const [minLng, minLat, maxLng, maxLat] = b;
+      stopSpin();
       map.fitBounds(
         [
           [minLng, minLat],
@@ -136,12 +165,20 @@
       r.json(),
     );
     style.projection = { type: "globe" };
+    const size = Math.min(container.clientWidth, container.clientHeight);
     map = new maplibregl.Map({
       container,
       style,
       center: [20, 5],
-      zoom: 1,
+      zoom: Math.log2((size * Math.PI) / 512),
       attributionControl: { compact: true },
+    });
+
+    map.once("load", () => {
+      startSpin();
+      map!.on("mousedown", stopSpin);
+      map!.on("touchstart", stopSpin);
+      map!.on("wheel", stopSpin);
     });
 
     popup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "320px" });
@@ -212,6 +249,7 @@
   }
 
   onDestroy(() => {
+    stopSpin();
     popup?.remove();
     map?.remove();
     if (blobUrl) URL.revokeObjectURL(blobUrl);
