@@ -13,12 +13,14 @@
     cachedGeoJSON,
     disabled = false,
     excludeFormatIds = [],
+    beforeExport,
   }: {
     primaryLabel: string;
     filenameStem: string;
     cachedGeoJSON?: string;
     disabled?: boolean;
     excludeFormatIds?: string[];
+    beforeExport?: () => Promise<void>;
   } = $props();
 
   let rootEl: HTMLDivElement | undefined = $state();
@@ -82,6 +84,10 @@
     busy = true;
     try {
       const fmt = cachedGeoJSON ? cachedGeoJSONFormat : gdalGeoJSONFormat;
+      // For cached-GeoJSON downloads we don't need ensureLayerLoaded — the
+      // bytes already match the active selection. For everything else (and
+      // for safety) call beforeExport so layer_01 reflects the user's pick.
+      if (fmt.kind !== "geojson_cached" && beforeExport) await beforeExport();
       const r = await runExport(fmt, filenameStem, cachedGeoJSON);
       triggerDownload(r);
     } catch (e) {
@@ -104,6 +110,7 @@
     busy = true;
     error = null;
     try {
+      if (fmt.kind !== "geojson_cached" && beforeExport) await beforeExport();
       const r = await runExport(fmt, filenameStem, cachedGeoJSON);
       triggerDownload(r);
     } catch (e) {

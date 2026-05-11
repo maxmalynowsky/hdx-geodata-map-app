@@ -156,14 +156,18 @@ export async function downloadAndPrepare(
     const inner = path.split("/").pop()!;
     const ext = lowerExt(inner);
     if (!ALL_LOAD_EXTS.has(ext)) continue;
-    const child = await dir.getFileHandle(inner, { create: true });
+    // Namespace by full zip path so nested-but-same-basename entries (e.g.
+    // admin0/foo.shp + admin1/foo.shp) don't clobber each other in OPFS or
+    // misalign shapefile companions.
+    const flatName = path.replace(/\//g, "__");
+    const child = await dir.getFileHandle(flatName, { create: true });
     const w = await child.createWritable();
     // Copy into a fresh ArrayBuffer to avoid SharedArrayBuffer/BlobPart typing issues.
     const ab = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(ab).set(bytes);
     await w.write(ab);
     await w.close();
-    registered.push({ name: inner, handle: child });
+    registered.push({ name: flatName, handle: child, displayName: path });
   }
   if (registered.length === 0) {
     throw new Error("Zip contained no supported geodata files (looked for .shp/.geojson/.gpkg/.fgb/.kml/.gml/.gpx/.parquet).");

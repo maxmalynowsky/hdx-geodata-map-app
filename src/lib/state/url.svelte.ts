@@ -11,6 +11,7 @@ class UrlState {
   org = $state<string[]>([]);
   country = $state<string[]>([]);
   format = $state<string[]>([]);
+  layer = $state<string | null>(null);
 
   private hydrated = false;
   private writingFromState = false;
@@ -23,6 +24,7 @@ class UrlState {
     this.org = csv(sp.get("org"));
     this.country = csv(sp.get("country"));
     this.format = csv(sp.get("format"));
+    this.layer = sp.get("layer");
     this.hydrated = true;
 
     window.addEventListener("popstate", () => {
@@ -43,6 +45,7 @@ class UrlState {
     if (this.org.length) sp.set("org", this.org.join(","));
     if (this.country.length) sp.set("country", this.country.join(","));
     if (this.format.length) sp.set("format", this.format.join(","));
+    if (this.layer) sp.set("layer", this.layer);
     const qs = sp.toString();
     const next = qs ? `?${qs}` : window.location.pathname;
     if (next !== window.location.search && next !== window.location.pathname + window.location.search) {

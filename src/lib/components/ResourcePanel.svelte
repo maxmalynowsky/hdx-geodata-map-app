@@ -1,6 +1,8 @@
 <script lang="ts">
   import DownloadMenu from "./DownloadMenu.svelte";
+  import LayerPicker from "./LayerPicker.svelte";
   import { detectFormat } from "$lib/hdx/formats";
+  import type { LayerSource } from "$lib/db/loader";
   import type { CkanDataset, CkanResource } from "$lib/hdx/types";
 
   let {
@@ -8,27 +10,55 @@
     dataset,
     cachedGeoJSON,
     loading,
+    switching,
     progress,
     error,
+    layers,
+    selectedLayerId,
     onBack,
     onPickResource,
+    onSelectLayer,
+    ensureLayerLoaded,
   }: {
     resource: CkanResource | null;
     dataset: CkanDataset | null;
     cachedGeoJSON: string | null;
     loading: boolean;
+    switching: boolean;
     progress: { loaded: number; total: number | null } | null;
     error: string | null;
+    layers: LayerSource[];
+    selectedLayerId: string | null;
     onBack: () => void;
     onPickResource: (resource: CkanResource, datasetTitle: string) => void;
+    onSelectLayer: (id: string) => void;
+    ensureLayerLoaded: (id: string) => Promise<void>;
   } = $props();
 
-  const stem = $derived(
-    resource ? sanitizeStem(resource.name || resource.id) : "hdx-export",
+  const selectedLayer = $derived(
+    layers.find((l) => l.id === selectedLayerId) ?? null,
   );
+
+  const stem = $derived(buildStem(resource, selectedLayer, layers.length));
 
   function sanitizeStem(s: string): string {
     return s.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "hdx-export";
+  }
+
+  function buildStem(
+    r: CkanResource | null,
+    layer: LayerSource | null,
+    layerCount: number,
+  ): string {
+    const base = r ? sanitizeStem(r.name || r.id) : "hdx-export";
+    if (layerCount > 1 && layer) {
+      return `${base}__${sanitizeStem(layer.displayName)}`;
+    }
+    return base;
+  }
+
+  async function beforeExport(): Promise<void> {
+    if (selectedLayerId) await ensureLayerLoaded(selectedLayerId);
   }
 
   function fmtSize(n: number | null | undefined): string {
@@ -107,11 +137,21 @@
   {:else if error}
     <p class="status status-error">{error}</p>
   {:else if cachedGeoJSON && resource}
+    {#if layers.length > 1}
+      <LayerPicker
+        {layers}
+        {selectedLayerId}
+        busy={switching}
+        onSelect={onSelectLayer}
+      />
+    {/if}
     <div class="actions">
       <DownloadMenu
         primaryLabel="Download GeoJSON"
         filenameStem={stem}
         cachedGeoJSON={cachedGeoJSON ?? undefined}
+        disabled={switching}
+        {beforeExport}
       />
     </div>
   {/if}

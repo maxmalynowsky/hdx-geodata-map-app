@@ -1,8 +1,15 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { duckdbState, initDuckDB } from "$lib/db/duckdb.svelte";
-  import { loadFromOpfsHandles } from "$lib/db/loader";
-  import { buildJoinedGeoJSON } from "$lib/db/serialize";
+  import {
+    discoverLayers,
+    disposeRegisteredFiles,
+    loadLayer,
+    registerOpfsHandles,
+    type LayerSource,
+    type OpfsRegistered,
+  } from "$lib/db/loader";
+  import { buildJoinedGeoJSON, type JoinedGeoJSON } from "$lib/db/serialize";
   import { resetFormatsCache } from "$lib/db/export";
   import { getDataset, getResource } from "$lib/hdx/ckan";
   import {
@@ -20,17 +27,48 @@
 
   let resource = $state<CkanResource | null>(null);
   let dataset = $state<CkanDataset | null>(null);
+  let layers = $state<LayerSource[]>([]);
+  let selectedLayerId = $state<string | null>(null);
   let cachedGeoJSON = $state<string | null>(null);
   let bounds = $state<[number, number, number, number] | null>(null);
   let loading = $state(false);
+  let switching = $state(false);
   let progress = $state<DownloadProgress | null>(null);
   let error = $state<string | null>(null);
 
   let clearMap: (() => void) | null = null;
 
-  // The resource ID we last attempted to load. Lets the effect cancel a stale
-  // load if the URL flips again mid-pipeline.
+  // Cancellation tokens — any awaited callback that resumes with a stale token
+  // bails out instead of clobbering state from a newer load/switch.
   let activeLoadToken = 0;
+  let activeSwitchToken = 0;
+
+  // Which layer is currently materialized into layer_01/layer_attr. Diverges
+  // from selectedLayerId when a switch was served from the GeoJSON cache —
+  // ensureLayerLoaded() reconciles before an export.
+  let activeMaterializedLayerId: string | null = null;
+  let currentRegistered: OpfsRegistered[] | null = null;
+
+  const CACHE_LIMIT = 3;
+  const geoJsonCache = new Map<string, JoinedGeoJSON>();
+
+  function cacheGet(id: string): JoinedGeoJSON | undefined {
+    const v = geoJsonCache.get(id);
+    if (v !== undefined) {
+      geoJsonCache.delete(id);
+      geoJsonCache.set(id, v);
+    }
+    return v;
+  }
+  function cacheSet(id: string, value: JoinedGeoJSON): void {
+    if (geoJsonCache.has(id)) geoJsonCache.delete(id);
+    geoJsonCache.set(id, value);
+    while (geoJsonCache.size > CACHE_LIMIT) {
+      const oldest = geoJsonCache.keys().next().value;
+      if (oldest === undefined) break;
+      geoJsonCache.delete(oldest);
+    }
+  }
 
   onMount(() => {
     urlState.hydrateFromLocation();
@@ -44,6 +82,7 @@
     void urlState.org;
     void urlState.country;
     void urlState.format;
+    void urlState.layer;
     urlState.writeToLocation();
   });
 
@@ -52,7 +91,6 @@
     const id = urlState.resourceId;
     const ready = duckdbState.ready;
     if (!id) {
-      // Cleared — wipe loaded state
       untrack(() => {
         resetLoaded();
       });
@@ -64,15 +102,45 @@
     });
   });
 
+  // Respond to URL-driven layer changes (popstate / shared link) once layers
+  // have been discovered. Same-resource layer flips don't reload the resource.
+  $effect(() => {
+    const wanted = urlState.layer;
+    const list = layers;
+    if (!wanted || list.length === 0) return;
+    if (selectedLayerId === wanted) return;
+    if (!list.some((l) => l.id === wanted)) return;
+    untrack(() => {
+      void switchLayer(wanted);
+    });
+  });
+
   function resetLoaded() {
+    activeSwitchToken++;
     resource = null;
     dataset = null;
+    layers = [];
+    selectedLayerId = null;
     cachedGeoJSON = null;
     bounds = null;
     error = null;
     loading = false;
+    switching = false;
     progress = null;
+    activeMaterializedLayerId = null;
+    geoJsonCache.clear();
     clearMap?.();
+    const reg = currentRegistered;
+    currentRegistered = null;
+    if (reg && duckdbState.db) {
+      void disposeRegisteredFiles(duckdbState.db, reg);
+    }
+  }
+
+  function pickInitialLayerId(list: LayerSource[]): string {
+    const wanted = urlState.layer;
+    if (wanted && list.some((l) => l.id === wanted)) return wanted;
+    return list[0].id;
   }
 
   async function runLoad(resourceId: string) {
@@ -82,6 +150,18 @@
     cachedGeoJSON = null;
     bounds = null;
     progress = null;
+    layers = [];
+    selectedLayerId = null;
+    activeMaterializedLayerId = null;
+    geoJsonCache.clear();
+
+    // Dispose any previous resource's registered DuckDB files before loading
+    // a new one.
+    const prevRegistered = currentRegistered;
+    currentRegistered = null;
+    if (prevRegistered && duckdbState.db) {
+      void disposeRegisteredFiles(duckdbState.db, prevRegistered);
+    }
 
     try {
       // 1. Resource metadata
@@ -89,7 +169,7 @@
       if (token !== activeLoadToken) return;
       resource = r;
 
-      // 2. Dataset metadata (sibling resources, org, license)
+      // 2. Dataset metadata
       try {
         const ds = await getDataset(r.package_id);
         if (token !== activeLoadToken) return;
@@ -98,7 +178,7 @@
         dataset = null;
       }
 
-      // 3. Format check before downloading
+      // 3. Format check
       const fmt = detectFormat(r);
       if (!fmt.loadable) {
         throw new Error(
@@ -106,7 +186,7 @@
         );
       }
 
-      // 4. Stream into OPFS, unzip if needed
+      // 4. Download → OPFS (unzipping if needed)
       const prep = await downloadAndPrepare(
         r,
         (p) => {
@@ -115,21 +195,31 @@
       );
       if (token !== activeLoadToken) return;
 
-      // 5. Load into DuckDB
+      // 5. Register OPFS handles with DuckDB
       const db = duckdbState.db;
       const conn = duckdbState.conn;
       if (!db || !conn) throw new Error("DuckDB not ready");
-      await loadFromOpfsHandles(db, conn, prep.registered);
+      await registerOpfsHandles(db, prep.registered);
+      if (token !== activeLoadToken) {
+        await disposeRegisteredFiles(db, prep.registered);
+        return;
+      }
+      currentRegistered = prep.registered;
+
+      // 6. Discover layers
+      const discovered = await discoverLayers(conn, prep.registered);
       if (token !== activeLoadToken) return;
 
-      // GDAL driver list may differ per session; reset just in case.
       resetFormatsCache();
+      layers = discovered;
 
-      // 6. Materialize GeoJSON for the map + bounds
-      const { geojson, bounds: bb } = await buildJoinedGeoJSON(conn);
-      if (token !== activeLoadToken) return;
-      cachedGeoJSON = geojson;
-      bounds = bb;
+      // 7. Materialize the chosen layer
+      const initialId = pickInitialLayerId(discovered);
+      selectedLayerId = initialId;
+      // For single-layer resources, keep the URL clean.
+      urlState.layer = discovered.length > 1 ? initialId : null;
+
+      await materializeLayer(initialId, token);
     } catch (e) {
       if (token !== activeLoadToken) return;
       error = e instanceof Error ? e.message : String(e);
@@ -142,19 +232,100 @@
     }
   }
 
+  async function materializeLayer(layerId: string, loadToken: number) {
+    const db = duckdbState.db;
+    const conn = duckdbState.conn;
+    if (!db || !conn) throw new Error("DuckDB not ready");
+    const source = layers.find((l) => l.id === layerId);
+    if (!source) throw new Error("Layer not found");
+
+    await loadLayer(db, conn, source);
+    if (loadToken !== activeLoadToken) return;
+    activeMaterializedLayerId = layerId;
+
+    const result = await buildJoinedGeoJSON(conn);
+    if (loadToken !== activeLoadToken) return;
+    cacheSet(layerId, result);
+    cachedGeoJSON = result.geojson;
+    bounds = result.bounds;
+  }
+
+  async function switchLayer(layerId: string) {
+    if (!layers.some((l) => l.id === layerId)) return;
+    if (selectedLayerId === layerId && cachedGeoJSON) return;
+
+    const switchToken = ++activeSwitchToken;
+    selectedLayerId = layerId;
+    urlState.layer = layers.length > 1 ? layerId : null;
+
+    const cached = cacheGet(layerId);
+    if (cached) {
+      cachedGeoJSON = cached.geojson;
+      bounds = cached.bounds;
+      return;
+    }
+
+    switching = true;
+    error = null;
+    try {
+      const db = duckdbState.db;
+      const conn = duckdbState.conn;
+      if (!db || !conn) throw new Error("DuckDB not ready");
+      const source = layers.find((l) => l.id === layerId);
+      if (!source) throw new Error("Layer not found");
+
+      await loadLayer(db, conn, source);
+      if (switchToken !== activeSwitchToken) return;
+      activeMaterializedLayerId = layerId;
+
+      const result = await buildJoinedGeoJSON(conn);
+      if (switchToken !== activeSwitchToken) return;
+      cacheSet(layerId, result);
+      cachedGeoJSON = result.geojson;
+      bounds = result.bounds;
+    } catch (e) {
+      if (switchToken !== activeSwitchToken) return;
+      error = e instanceof Error ? e.message : String(e);
+      console.error("Layer switch failed:", e);
+    } finally {
+      if (switchToken === activeSwitchToken) {
+        switching = false;
+      }
+    }
+  }
+
+  async function ensureLayerLoaded(layerId: string) {
+    if (activeMaterializedLayerId === layerId) return;
+    const db = duckdbState.db;
+    const conn = duckdbState.conn;
+    if (!db || !conn) throw new Error("DuckDB not ready");
+    const source = layers.find((l) => l.id === layerId);
+    if (!source) throw new Error("Layer not found");
+    await loadLayer(db, conn, source);
+    activeMaterializedLayerId = layerId;
+  }
+
   async function handleBack() {
     activeLoadToken++;
     urlState.resourceId = null;
+    urlState.layer = null;
     await clearSessionDownloads().catch(() => {});
     resetLoaded();
   }
 
   function handlePickResource(r: CkanResource, _datasetTitle: string) {
+    urlState.layer = null;
     urlState.resourceId = r.id;
   }
 
   function handleSubmitResourceId(id: string) {
+    urlState.layer = null;
     urlState.resourceId = id;
+  }
+
+  function handleSelectLayer(id: string) {
+    if (id === selectedLayerId) return;
+    void switchLayer(id);
   }
 </script>
 
@@ -180,10 +351,15 @@
           {dataset}
           {cachedGeoJSON}
           {loading}
+          {switching}
           {progress}
           {error}
+          {layers}
+          {selectedLayerId}
           onBack={handleBack}
           onPickResource={handlePickResource}
+          onSelectLayer={handleSelectLayer}
+          ensureLayerLoaded={ensureLayerLoaded}
         />
       {:else}
         <BrowsePanel onPickResource={handlePickResource} />
