@@ -1,0 +1,27 @@
+{
+  "name": "hdx-geodata-map",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.9",
+    "@astrojs/cloudflare": "^13.5.0",
+    "@astrojs/svelte": "^8.1.0",
+    "@types/node": "^25.6.0",
+    "astro": "^6.1.10",
+    "svelte": "^5.55.5",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "^1.33.1-dev53.0",
+    "buffer": "^6.0.3",
+    "fflate": "^0.8.2",
+    "maplibre-gl": "^5.24.0"
+  }
+}

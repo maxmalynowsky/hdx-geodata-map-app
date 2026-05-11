@@ -1,0 +1,21 @@
+---
+import App from "../lib/components/App.svelte";
+
+export const prerender = true;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HDX Geodata Map</title>
+    <meta
+      name="description"
+      content="Browse, preview, and convert geodata from data.humdata.org in your browser."
+    />
+  </head>
+  <body>
+    <App client:only="svelte" />
+  </body>
+</html>
