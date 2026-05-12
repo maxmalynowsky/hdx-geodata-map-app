@@ -23,6 +23,7 @@ pnpm-debug.log*
 # editor
 .vscode/
 .idea/
+.claude/
 
 # wrangler
 .wrangler/
