@@ -36,7 +36,7 @@ function getSessionDirName(): string {
   return sessionDirName;
 }
 
-async function getSessionDir(): Promise<FileSystemDirectoryHandle> {
+export async function getSessionDir(): Promise<FileSystemDirectoryHandle> {
   if (sessionDirHandle) return sessionDirHandle;
   const name = getSessionDirName();
   const root = await navigator.storage.getDirectory();

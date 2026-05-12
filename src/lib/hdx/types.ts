@@ -65,12 +65,16 @@ export interface SearchResponse {
   facets: SearchFacets;
 }
 
+export type SearchFilter = "geodata" | "pcoded";
+
 export interface SearchOptions {
   q?: string;
   start?: number;
   rows?: number;
-  /** Additional fq filters to AND with `has_geodata:true`. */
+  /** Additional fq filters to AND with the base filter. */
   fq?: string[];
   /** Whether to request facet counts. */
   withFacets?: boolean;
+  /** Base filter — defaults to "geodata" (has_geodata:true). "pcoded" uses ext_p_coded:1. */
+  filter?: SearchFilter;
 }

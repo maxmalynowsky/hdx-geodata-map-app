@@ -55,7 +55,8 @@ const FACET_FIELDS = ["organization", "groups", "res_format", "license_id"] as c
 type FacetField = (typeof FACET_FIELDS)[number];
 
 export async function searchDatasets(opts: SearchOptions = {}): Promise<SearchResponse> {
-  const fq = ["has_geodata:true", ...(opts.fq ?? [])].join(" AND ");
+  const baseFq = opts.filter === "pcoded" ? "res_extras_p_coded:true" : "has_geodata:true";
+  const fq = [baseFq, ...(opts.fq ?? [])].join(" AND ");
   const params: Record<string, string | number | undefined> = {
     q: opts.q ?? "",
     fq,
